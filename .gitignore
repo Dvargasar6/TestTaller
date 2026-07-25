@@ -1,0 +1,22 @@
+# Directorio de compilación
+build/
+
+# Archivos objeto y binarios (por si se compilan fuera de build/)
+*.o
+*.elf
+*.bin
+*.hex
+*.map
+*.lst
+*.d
+*.su
+
+# Archivos del sistema operativo
+.DS_Store
+Thumbs.db
+
+# Directorios y archivos de IDEs (opcional, pero buena práctica)
+.vscode/
+.idea/
+*.swp
+*~
