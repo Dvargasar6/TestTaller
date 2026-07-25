@@ -3,7 +3,7 @@
  *
  * PARCIAL TALLER V 2026-1 - DANIEL VARGAS - UNAL
  *
- * Que incluye este archivo (equivalente a la suma de los modulos separados):
+ * Este archivo incluye:
  *   system_clock  : arbol de relojes a 100 MHz, LSE y salida MCO1 (PA8)
  *   gpio          : LED en PH1 y pulsador del joystick en PB5
  *   timer         : TIM3 (250 ms, LED) y TIM4 (100 ms, base del sistema)
@@ -13,67 +13,52 @@
  *   i2c_lcd       : LCD HD44780 via PCF8574 sobre I2C1
  *   fsm           : maquina de estados y logica de presentacion
  *   hal_msp       : configuracion fisica de pines de cada periferico
- *   stm32f4xx_it  : rutinas de servicio de interrupcion
  *   syscalls      : stubs minimos que exige newlib
  *   main          : arranque y bucle principal
  *
- * Lo unico que queda fuera son las bibliotecas de terceros que el proyecto
- * usa tal cual: los drivers HAL de ST, el CMSIS y el startup en ensamblador.
- *
- * COMPILACION
- *   Este es el UNICO archivo propio del proyecto: el Makefile lo compila
- *   directamente, sin variables ni objetivos adicionales.
- *
- *       make            -> compila este archivo y enlaza el firmware
- *
- *   De Core/Inc solo se conserva stm32f4xx_hal_conf.h, que exige la propia
- *   HAL para saber que modulos habilitar.
  */
 
+
 /* ==========================================================================
- * 0. Inclusiones: solo bibliotecas externas, ninguna cabecera del proyecto
+ * Bibliotecas externas:
  * ========================================================================== */
 #include "stm32f4xx_hal.h"   /* API de la libreria HAL para la familia F4   */
 #include <stdint.h>          /* tipos enteros de ancho fijo: uint8_t, etc.  */
 #include <string.h>          /* memcpy, strlen, strncmp                     */
-#include <stdio.h>           /* snprintf para formatear cadenas             */
+#include <stdio.h>           
 #include <sys/stat.h>        /* struct stat, requerida por _fstat           */
 #include <errno.h>           /* EINVAL, requerido por _kill                 */
 
+
 /* ==========================================================================
- * 1. Constantes de configuracion (antes repartidas por Core/Inc)
+ * Constantes de configuracion:
  * ========================================================================== */
 
 /* --- GPIO: LED de actividad ---------------------------------------------- */
-#define LED_GPIO_PORT      GPIOH          /* puerto del LED                 */
-#define LED_PIN            GPIO_PIN_1     /* PH1: es donde la placa tactica
-                                             entregada por el profesor tiene
-                                             montado el LED. Al ser PH1 el pin
-                                             OSC_OUT del HSE, esta eleccion
-                                             obliga a que el PLL parta del HSI */
+#define LED_GPIO_PORT      GPIOH    
+#define LED_PIN            GPIO_PIN_1 
 
 /* --- GPIO: pulsador integrado del joystick ------------------------------- */
-#define JOY_SW_GPIO_PORT   GPIOB          /* puerto del pulsador            */
-#define JOY_SW_PIN         GPIO_PIN_5     /* PB5 = D4 en el conector Arduino */
-#define JOY_SW_EXTI_IRQn   EXTI9_5_IRQn   /* las lineas EXTI5..9 comparten IRQ */
+#define JOY_SW_GPIO_PORT   GPIOB
+#define JOY_SW_PIN         GPIO_PIN_5 
+#define JOY_SW_EXTI_IRQn   EXTI9_5_IRQn
+#define JOY_CENTER         2048U            // ADC en el centro de Joystick.
+#define JOY_DEADZONE        600U            // Zona muerta para evitar el ruido.
+
+/* --- LCD ------------------------------------------------------------------ */
+#define LCD_COLS           20U
+#define LCD_ROWS            4U
 
 /* --- UART ----------------------------------------------------------------- */
 #define UART_TX_BUF_SIZE   512U           /* potencia de 2: modulo barato    */
 
-/* --- ADC / joystick ------------------------------------------------------- */
-/* Umbrales sobre la escala de 12 bits (0..4095) del ADC. El centro mecanico
-   queda proximo a 2048; la banda muerta evita que el ruido genere movimiento. */
-#define JOY_CENTER         2048U
-#define JOY_DEADZONE        600U          /* +-600 cuentas alrededor del centro */
+
 
 /* --- RTC ------------------------------------------------------------------ */
 /* Firma escrita en el registro de respaldo tras la primera inicializacion:
    permite saber si el RTC ya estaba en hora y no reescribirla en cada arranque. */
 #define RTC_BACKUP_SIGNATURE   0x32F2A5C3U
 
-/* --- LCD ------------------------------------------------------------------ */
-#define LCD_COLS           20U
-#define LCD_ROWS            4U
 
 /* ==========================================================================
  * 2. Tipos propios del proyecto
@@ -129,10 +114,12 @@ typedef enum {
     EV_COUNT
 } fsm_event_t;
 
+
 /* ==========================================================================
  * 3. Manejadores globales de periferico
  *    Son globales porque las ISR y varios modulos necesitan alcanzarlos.
  * ========================================================================== */
+
 UART_HandleTypeDef huart2;
 ADC_HandleTypeDef  hadc1;
 I2C_HandleTypeDef  hi2c1;
@@ -168,7 +155,7 @@ void        uart_send(const char *s);
 void        uart_send_line(const char *s);
 
 /* --- adc_joystick -------------------------------------------------------- */
-void        adc_joystick_init(void);
+void        adc_init(void);
 void        adc_joystick_start(void);
 uint16_t    adc_joystick_raw_x(void);
 uint16_t    adc_joystick_raw_y(void);
@@ -206,17 +193,8 @@ void        fsm_run(void);
 fsm_state_t fsm_get_state(void);
 void        fsm_enter_error(void);
 
-/* --- rutinas de servicio de interrupcion (nombres fijados por el startup) - */
-/*
-void NMI_Handler(void);
-void HardFault_Handler(void);
-void MemManage_Handler(void);
-void BusFault_Handler(void);
-void UsageFault_Handler(void);
-void SVC_Handler(void);
-void DebugMon_Handler(void);
-void PendSV_Handler(void);
-*/
+/* ISR: */
+
 void SysTick_Handler(void);
 void USART2_IRQHandler(void);
 void ADC_IRQHandler(void);
@@ -356,16 +334,12 @@ void system_clock_init(void)
 
 /*
  * system_clock_mco_set
- * Enruta la fuente indicada al pin PA8 (MCO1) con el mejor prescaler posible.
+ * Enruta la fuente indicada al pin PA8 (MCO1). Para PLL se utiliza el máximo prescaler (5)
+ * para poder visualizarla mediante un osciloscopio.
  *
- * Criterio de "mejor prescaler": la menor division que mantenga la senal
- * medible con un osciloscopio o analizador logico corriente.
- *   - HSI 16 MHz     -> /1 = 16 MHz     (sin division, se observa integra)
- *   - LSE 32.768 kHz -> /1 = 32.768 kHz (dividirla la haria irreconocible)
- *   - PLL 100 MHz    -> /5 = 20 MHz     (/5 es la maxima division disponible;
- *                                        reduce el slew rate exigido al pin y
- *                                        evita el deterioro del flanco que
- *                                        presenta la salida directa a 100 MHz)
+ *   - HSI 16 MHz     -> /1 = 16 MHz
+ *   - LSE 32.768 kHz -> /1 = 32.768 kHz
+ *   - PLL 100 MHz    -> /5 = 20 MHz
  *
  * HAL_RCC_MCOConfig se encarga internamente de habilitar el reloj de GPIOA y
  * de configurar PA8 como funcion alternativa AF0 a muy alta velocidad.
@@ -442,7 +416,7 @@ uint32_t system_clock_mco_freq(void)
  */
 void gpio_init(void)
 {
-    GPIO_InitTypeDef gi = {0};   /* estructura de configuracion de pin */
+    GPIO_InitTypeDef gpio = {0};   /* estructura de configuracion de pin */
 
     /* --- Relojes de los puertos utilizados ----------------------------- */
     __HAL_RCC_GPIOH_CLK_ENABLE();   /* puerto H: LED en PH1               */
@@ -453,27 +427,27 @@ void gpio_init(void)
        para evitar un pulso espurio al habilitar el driver de salida. */
     HAL_GPIO_WritePin(LED_GPIO_PORT, LED_PIN, GPIO_PIN_RESET);
 
-    gi.Pin   = LED_PIN;
-    gi.Mode  = GPIO_MODE_OUTPUT_PP;  /* push-pull: el pin puede forzar 0 y 1.
+    gpio.Pin   = LED_PIN;
+    gpio.Mode  = GPIO_MODE_OUTPUT_PP;  /* push-pull: el pin puede forzar 0 y 1.
                                         Alternativa: GPIO_MODE_OUTPUT_OD
                                         (drenador abierto), que solo fuerza 0 */
-    gi.Pull  = GPIO_NOPULL;          /* sin resistencias internas: es salida  */
-    gi.Speed = GPIO_SPEED_FREQ_LOW;  /* 2 MHz basta para 4 Hz; velocidades
+    gpio.Pull  = GPIO_NOPULL;          /* sin resistencias internas: es salida  */
+    gpio.Speed = GPIO_SPEED_FREQ_LOW;  /* 2 MHz basta para 4 Hz; velocidades
                                         mayores solo aumentan el ruido y el
                                         consumo. Alternativas: MEDIUM, HIGH,
                                         VERY_HIGH */
-    HAL_GPIO_Init(LED_GPIO_PORT, &gi);
+    HAL_GPIO_Init(LED_GPIO_PORT, &gpio);
 
     /* --- Pulsador SW del joystick en PB5 -------------------------------- */
-    gi.Pin  = JOY_SW_PIN;
-    gi.Mode = GPIO_MODE_IT_FALLING;  /* interrupcion en flanco de bajada.
+    gpio.Pin  = JOY_SW_PIN;
+    gpio.Mode = GPIO_MODE_IT_FALLING;  /* interrupcion en flanco de bajada.
                                         El SW del joystick cortocircuita el
                                         pin a GND al pulsarlo. Alternativas:
                                         IT_RISING, IT_RISING_FALLING */
-    gi.Pull = GPIO_PULLUP;           /* pull-up interna: el pin reposa en 1
+    gpio.Pull = GPIO_PULLUP;           /* pull-up interna: el pin reposa en 1
                                         y cae a 0 al pulsar. Evita anadir una
                                         resistencia externa */
-    HAL_GPIO_Init(JOY_SW_GPIO_PORT, &gi);
+    HAL_GPIO_Init(JOY_SW_GPIO_PORT, &gpio);
 
     /* --- Habilitacion de la interrupcion en el NVIC ---------------------- */
     /* Prioridad de expropiacion 8, subprioridad 0. Valor alto = prioridad
@@ -789,7 +763,7 @@ static void adc_select_channel(uint8_t idx)
     }
 }
 
-void adc_joystick_init(void)
+void adc_init(void)
 {
     __HAL_RCC_ADC1_CLK_ENABLE();   /* reloj del ADC1 (bus APB2) */
 
@@ -2389,7 +2363,7 @@ int main(void)
     /* --- Perifericos ----------------------------------------------------- */
     gpio_init();           /* LED en PH1 y pulsador del joystick en PB5     */
     uart_init();           /* USART2 a 115200 por interrupciones            */
-    adc_joystick_init();   /* ADC1 sobre PA0 y PA1 por interrupciones       */
+    adc_init();   /* ADC1 sobre PA0 y PA1 por interrupciones       */
     rtc_init();            /* RTC con LSE y despertador de 1 s              */
     lcd_init();            /* LCD por I2C1 (unico periferico sondeado)      */
     timer_init();          /* TIM3 (LED, 250 ms) y TIM4 (base de 100 ms)    */
