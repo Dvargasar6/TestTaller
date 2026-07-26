@@ -1,12 +1,6 @@
 /* ==========================================================================
  * Rutinas de servicio de interrupcion
  *
- *     Todos los perifericos salvo el I2C trabajan por interrupcion, tal como
- *     exige el enunciado. Cada ISR se limita a delegar en el manejador
- *     generico de la HAL, que a su vez invoca el callback correspondiente.
- *     Ninguna ISR contiene logica de aplicacion.
- *
- *     Mapa de interrupciones y prioridades (0 = mas urgente):
  *       USART2_IRQn    prioridad 5   recepcion y transmision serie
  *       ADC_IRQn       prioridad 6   fin de conversion de cada eje
  *       TIM3_IRQn      prioridad 7   base de 250 ms para el LED
@@ -36,65 +30,40 @@ void SysTick_Handler(void)
     HAL_IncTick();
 }
 
-/* --- Interrupciones de periferico ---------------------------------------- */
+/* --- Interrupciones de perifericos ---------------------------------------- */
 
-/*
- * USART2_IRQHandler
- * Atiende recepcion, transmision y errores. HAL_UART_IRQHandler decide cual
- * de los tres casos aplica e invoca HAL_UART_RxCpltCallback,
- * HAL_UART_TxCpltCallback o HAL_UART_ErrorCallback.
- */
+
 void USART2_IRQHandler(void)
 {
     HAL_UART_IRQHandler(&huart2);
 }
 
-/*
- * ADC_IRQHandler
- * El STM32F411 comparte un unico vector para todos sus ADC.
- * Deriva en HAL_ADC_ConvCpltCallback.
- */
+
 void ADC_IRQHandler(void)
 {
     HAL_ADC_IRQHandler(&hadc1);
 }
 
-/*
- * TIM3_IRQHandler
- * Desbordamiento cada 250 ms. Deriva en HAL_TIM_PeriodElapsedCallback,
- * que conmuta el LED de PH1.
- */
+
+
 void TIM3_IRQHandler(void)
 {
     HAL_TIM_IRQHandler(&htim3);
 }
 
-/*
- * TIM4_IRQHandler
- * Desbordamiento cada 100 ms. Lanza la conversion del ADC y encola el
- * evento periodico de la maquina de estados.
- */
+
 void TIM4_IRQHandler(void)
 {
     HAL_TIM_IRQHandler(&htim4);
 }
 
-/*
- * EXTI9_5_IRQHandler
- * Vector compartido por las lineas EXTI 5 a 9. HAL_GPIO_EXTI_IRQHandler
- * comprueba cual de ellas esta pendiente, limpia la bandera e invoca
- * HAL_GPIO_EXTI_Callback.
- */
+
 void EXTI9_5_IRQHandler(void)
 {
     HAL_GPIO_EXTI_IRQHandler(GPIO_PIN_5);
 }
 
-/*
- * RTC_WKUP_IRQHandler
- * Despertador periodico de 1 s. Deriva en
- * HAL_RTCEx_WakeUpTimerEventCallback.
- */
+
 void RTC_WKUP_IRQHandler(void)
 {
     HAL_RTCEx_WakeUpTimerIRQHandler(&hrtc);

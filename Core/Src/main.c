@@ -13,9 +13,16 @@
  *   i2c_lcd       : LCD HD44780 via PCF8574 sobre I2C1
  *   fsm           : maquina de estados y logica de presentacion
  *   hal_msp       : configuracion fisica de pines de cada periferico
- *   syscalls      : stubs minimos que exige newlib
  *   main          : arranque y bucle principal
  *
+ *     
+ *   USART2 a 115200 baudios.
+ *   Comandos aceptados sin "\n":
+ *      c  coordenadas a cero     x  modo X          y  modo Y
+ *      +  incrementa             -  decrementa      o: 512 Hz -> PC13
+ *      h  MCO1 = HSI             l  MCO1 = LSE      p  MCO1 = PLL
+ *      d  diagnostico I2C        s  sondeo I2C      ?  ayuda
+ *      
  */
 
 
@@ -51,14 +58,11 @@
 
 
 /* --- UART ----------------------------------------------------------------- */
-#define UART_TX_BUF_SIZE   512U          
+#define UART_TX_BUF_SIZE   1024U          
 
 
 /* --- RTC ------------------------------------------------------------------ */
-/* Firma escrita en el registro de respaldo tras la primera inicializacion:
-   permite saber si el RTC ya estaba en hora y no reescribirla en cada arranque. */
 #define RTC_BACKUP_SIGNATURE   0x32F2A5C3U
-
 
 
 /* ==========================================================================
@@ -67,20 +71,15 @@
 
 /*
  * Estados principales de la FSM:
- *   ST_INIT    : arranque; mensaje de bienvenida.
- *   ST_IDLE    : sin modo seleccionado; la linea 2 muestra el texto movil.
- *   ST_MODE_X  : modo X activo.       
- *   ST_MODE_Y : modo Y activo.
- *   ST_MESSAGE : mensaje temporal; al expirar se vuelve al estado guardado.
- *   ST_ERROR   : fallo irrecuperable de un periferico.
  */
+
 typedef enum {
-    ST_INIT = 0,
-    ST_IDLE,
-    ST_MODE_X,
-    ST_MODE_Y,
-    ST_MESSAGE,
-    ST_ERROR,
+    ST_INIT = 0,  // arranque; mensaje de bienvenida.
+    ST_IDLE,      // sin modo seleccionado; la linea 2 muestra el texto movil.
+    ST_MODE_X,    // modo X activo.
+    ST_MODE_Y,    // modo Y activo.
+    ST_MESSAGE,   // mensaje temporal.
+    ST_ERROR,     // fallo de un periferico
     ST_COUNT
 } fsm_state_t;
 
@@ -91,7 +90,7 @@ typedef enum {
     MCO_SRC_HSI = 0,   /* oscilador interno de alta velocidad, 16 MHz     */
     MCO_SRC_LSE,       /* cristal externo de baja velocidad, 32.768 kHz   */
     MCO_SRC_PLL,       /* salida del PLL principal, 100 MHz               */
-    MCO_SRC_COUNT      /* numero de fuentes (util para validar indices)   */
+    MCO_SRC_COUNT 
 } mco_src_t;
 
 
@@ -110,7 +109,6 @@ typedef enum {
     EV_CMD_HELP,       /* '?' recibido por UART                      */
     EV_CMD_DIAG,       /* 'd': informe de estado de los perifericos  */
     EV_CMD_SCAN,       /* 's': sondeo completo del bus I2C           */
-    EV_CMD_SET_TIME,   /* 'T' + "HH:MM:SS": puesta en hora del RTC   */
     EV_CMD_CALIB,      /* 'o': conmuta la salida de 512 Hz por PC13   */
     EV_BUTTON,         /* pulsador del joystick (EXTI)               */
     EV_TICK_100MS,     /* desbordamiento de TIM4                     */
@@ -208,27 +206,17 @@ void RTC_WKUP_IRQHandler(void);
  *
  * Cadena de reloj implementada:
  *
- *   HSI (16 MHz) --> /PLLM=8 --> 2 MHz --> xPLLN=100 --> VCO 200 MHz
- *                                                  --> /PLLP=2 --> 100 MHz = SYSCLK
- *
+ *   HSI (16 MHz) / PLLM (8 MHz) * PLLN (100 MHz) / PLLP (2 MHz) = 100 MHz = SYSCLK
+ *   
  *   AHB  = SYSCLK / 1 = 100 MHz   (limite del F411: 100 MHz)
  *   APB1 = SYSCLK / 2 =  50 MHz   (limite del F411:  50 MHz)
  *   APB2 = SYSCLK / 1 = 100 MHz   (limite del F411: 100 MHz)
  *
- * Se elige HSI y no HSE como fuente del PLL por dos razones:
- *   1. El LED exigido esta en PH1, que es el pin OSC_OUT del HSE. Usando HSI
- *      el puerto GPIOH queda completamente libre.
- *   2. En la Nucleo-F411RE el HSE proviene del MCO del ST-LINK (8 MHz) y
- *      depende de la configuracion de los puentes SB54/SB55.
  * ========================================================================== */
 
-/* Fuente actualmente enrutada a MCO1 */
-static mco_src_t s_mco_src  = MCO_SRC_PLL;
-
-/* Frecuencia real medida en PA8 tras aplicar el prescaler, en hercios */
-static uint32_t  s_mco_freq = 20000000U;
-
-/* 1 si el cristal LSE arranco correctamente; 0 si no esta montado o no oscila */
+// Definiciones necesarias para sys_clock:
+static mco_src_t s_mco_src  = MCO_SRC_PLL; 
+static uint32_t  s_mco_freq = 20000000U; 
 static uint8_t   s_lse_ok   = 0;
 
 /*
@@ -252,11 +240,11 @@ void system_clock_init(void)
     osc.HSIState            = RCC_HSI_ON;                 /* enciende el HSI  */
     osc.HSICalibrationValue = RCC_HSICALIBRATION_DEFAULT; /* trim de fabrica  */
 
-    osc.PLL.PLLState  = RCC_PLL_ON;              /* activa el PLL       */
-    osc.PLL.PLLSource = RCC_PLLSOURCE_HSI;       /* entrada del PLL     */
-    osc.PLL.PLLM      = 8U;    // divisor de entrada: 16 MHz / 8 = 2 MHz.
-    osc.PLL.PLLN      = 100U;  // multiplicador: 2 MHz * 100 = 200 MHz.
-    osc.PLL.PLLP      = RCC_PLLP_DIV2; // 200 MHz / 2 = 100 MHz = SYSCLK.
+    osc.PLL.PLLState  = RCC_PLL_ON;       
+    osc.PLL.PLLSource = RCC_PLLSOURCE_HSI;
+    osc.PLL.PLLM      = 8U;           // divisor de entrada: 16 MHz / 8 = 2 MHz.
+    osc.PLL.PLLN      = 100U;           // multiplicador: 2 MHz * 100 = 200 MHz.
+    osc.PLL.PLLP      = RCC_PLLP_DIV2;        // 200 MHz / 2 = 100 MHz = SYSCLK.
     osc.PLL.PLLQ      = 4U;
 
     if (HAL_RCC_OscConfig(&osc) != HAL_OK) {
@@ -269,7 +257,7 @@ void system_clock_init(void)
                          RCC_CLOCKTYPE_PCLK1 | RCC_CLOCKTYPE_PCLK2;
     clk.SYSCLKSource   = RCC_SYSCLKSOURCE_PLLCLK; /* el PLL alimenta el sistema */
     clk.AHBCLKDivider  = RCC_SYSCLK_DIV1;         /* HCLK  = 100 MHz            */
-    clk.APB1CLKDivider = RCC_HCLK_DIV2;           /* PCLK1 =  50 MHz (maximo)   */
+    clk.APB1CLKDivider = RCC_HCLK_DIV2;           /* PCLK1 =  50 MHz            */
     clk.APB2CLKDivider = RCC_HCLK_DIV1;           /* PCLK2 = 100 MHz            */
 
     if (HAL_RCC_ClockConfig(&clk, FLASH_LATENCY_3) != HAL_OK) {
@@ -282,7 +270,7 @@ void system_clock_init(void)
     /* ---  Cristal LSE de 32.768 kHz ----------------------------------------- */
 
     osc.OscillatorType = RCC_OSCILLATORTYPE_LSE;
-    osc.PLL.PLLState   = RCC_PLL_NONE;   /* no volver a tocar el PLL ya activo */
+    osc.PLL.PLLState   = RCC_PLL_NONE;
     osc.LSEState       = RCC_LSE_ON;
 
     s_lse_ok = (HAL_RCC_OscConfig(&osc) == HAL_OK) ? 1U : 0U;
@@ -326,12 +314,12 @@ void system_clock_mco_set(mco_src_t src)
     case MCO_SRC_PLL:
     default:
         HAL_RCC_MCOConfig(RCC_MCO1, RCC_MCO1SOURCE_PLLCLK, RCC_MCODIV_5);
-        s_mco_freq = HAL_RCC_GetSysClockFreq() / 5U;  /* 100 MHz / 5 = 20 MHz */
+        s_mco_freq = HAL_RCC_GetSysClockFreq() / 5U;
         src = MCO_SRC_PLL;                  
         break;
     }
 
-    s_mco_src = src;   /* memoriza la seleccion para consultarla despues */
+    s_mco_src = src; 
 }
 
 
@@ -346,7 +334,7 @@ const char *system_clock_mco_label(void)
     }
 }
 
-/* Indica si el LSE llego a oscilar. Lo consultan el RTC y el diagnostico. */
+/* Indica si el LSE llego a oscilar. */
 uint8_t system_clock_lse_ok(void)
 {
     return s_lse_ok;
@@ -360,14 +348,11 @@ uint32_t system_clock_mco_freq(void)
 
 /* ==========================================================================
  * gpio
- *    Pines discretos: LED en PH1 y pulsador SW del joystick en PB5.
+ *   Configuracion de los pines PH1 para el LED y PB5 para el SW.
  *    
  * ========================================================================== */
 
-/*
- * gpio_init:
- * Configuracion de los pines PH1 para el LED y PB5 para el SW.
- */
+
 void gpio_init(void)
 {
     GPIO_InitTypeDef gpio = {0};
@@ -387,7 +372,7 @@ void gpio_init(void)
 
     /* --- Pulsador SW del joystick en PB5 -------------------------------- */
     gpio.Pin  = JOY_SW_PIN;
-    gpio.Mode = GPIO_MODE_IT_FALLING;  // Interrupcion en flanco de bajada
+    gpio.Mode = GPIO_MODE_IT_FALLING;
     gpio.Pull = GPIO_PULLUP;
     HAL_GPIO_Init(JOY_SW_GPIO_PORT, &gpio);
 
@@ -404,16 +389,15 @@ void gpio_led_toggle(void)
 
 
 /* ==========================================================================
- * 7. MODULO uart
- *    USART2 a 115200 baudios, totalmente gobernada por interrupciones.
+ * uart:
+ *     
+ *     USART2 a 115200 baudios, totalmente gobernada por interrupciones.
  *
- *    En la Nucleo-F411RE la USART2 esta cableada al depurador ST-LINK, que la
- *    expone en el ordenador como puerto virtual (/dev/ttyACM0 en Linux).
- *      PA2 -> USART2_TX     PA3 -> USART2_RX
+ *     PA2 -> USART2_TX     PA3 -> USART2_RX
  *
  *    Comandos aceptados (un solo caracter, sin pulsar Enter):
  *      c  coordenadas a cero     x  modo X          y  modo Y
- *      +  incrementa             -  decrementa
+ *      +  incrementa             -  decrementa      o  512 Hz -> PC13
  *      h  MCO1 = HSI             l  MCO1 = LSE      p  MCO1 = PLL
  *      d  diagnostico            s  sondeo I2C      ?  ayuda
  * ========================================================================== */
@@ -430,11 +414,36 @@ static volatile uint8_t  s_tx_busy = 0;   /* 1 si hay un envio en curso */
 /* Byte que se esta transmitiendo en este momento */
 static volatile uint8_t  s_tx_current;
 
+
+void uart_init(void)
+{
+    __HAL_RCC_USART2_CLK_ENABLE();
+
+    huart2.Instance        = USART2;
+    huart2.Init.BaudRate   = 115200U; 
+    huart2.Init.WordLength = UART_WORDLENGTH_8B; 
+    huart2.Init.StopBits   = UART_STOPBITS_1;
+    huart2.Init.Parity     = UART_PARITY_NONE;
+    huart2.Init.Mode       = UART_MODE_TX_RX;
+    huart2.Init.HwFlowCtl  = UART_HWCONTROL_NONE;
+    huart2.Init.OverSampling = UART_OVERSAMPLING_16;
+
+    if (HAL_UART_Init(&huart2) != HAL_OK) {
+        Error_Handler();
+    }
+
+    HAL_NVIC_SetPriority(USART2_IRQn, 5, 0);
+    HAL_NVIC_EnableIRQ(USART2_IRQn);
+
+    // Primera recepcion:
+    HAL_UART_Receive_IT(&huart2, (uint8_t *)&s_rx_byte, 1U);
+}
+
+
 /*
  * uart_start_tx
  * Si el buffer no esta vacio y no hay transmision en curso, extrae un byte
- * y lo entrega a la HAL. Se llama tanto desde el hilo principal como desde
- * la interrupcion de fin de transmision.
+ * y lo entrega a la HAL.
  */
 static void uart_start_tx(void)
 {
@@ -448,43 +457,9 @@ static void uart_start_tx(void)
     HAL_UART_Transmit_IT(&huart2, (uint8_t *)&s_tx_current, 1U);
 }
 
-void uart_init(void)
-{
-    __HAL_RCC_USART2_CLK_ENABLE();
-
-    huart2.Instance        = USART2;
-    huart2.Init.BaudRate   = 115200U;   /* velocidad estandar; el ST-LINK
-                                    admite hasta 1 Mbaudio */
-    huart2.Init.WordLength = UART_WORDLENGTH_8B;  /* 8 bits de datos.
-                                    Alternativa: 9B, usada cuando se anade
-                                    bit de paridad y se quieren 8 datos */
-    huart2.Init.StopBits   = UART_STOPBITS_1;
-    huart2.Init.Parity     = UART_PARITY_NONE;
-    huart2.Init.Mode       = UART_MODE_TX_RX;     /* bidireccional */
-    huart2.Init.HwFlowCtl  = UART_HWCONTROL_NONE; /* sin RTS/CTS   */
-    huart2.Init.OverSampling = UART_OVERSAMPLING_16;
-                                    /* 16 muestras por bit: mayor inmunidad
-                                       al ruido. OVERSAMPLING_8 permitiria
-                                       doblar la velocidad maxima */
-
-    if (HAL_UART_Init(&huart2) != HAL_OK) {
-        Error_Handler();
-    }
-
-    /* Prioridad 5: la mas alta de los perifericos del proyecto, para no
-       perder caracteres si coinciden varias interrupciones. */
-    HAL_NVIC_SetPriority(USART2_IRQn, 5, 0);
-    HAL_NVIC_EnableIRQ(USART2_IRQn);
-
-    /* Arma la primera recepcion. Sin esta llamada no se genera ninguna
-       interrupcion de recepcion. */
-    HAL_UART_Receive_IT(&huart2, (uint8_t *)&s_rx_byte, 1U);
-}
-
 /*
  * uart_send
  * Copia la cadena al buffer circular y activa la transmision si estaba parada.
- * No bloquea: si el buffer se llena, los caracteres sobrantes se descartan.
  */
 void uart_send(const char *s)
 {
@@ -520,67 +495,12 @@ void HAL_UART_TxCpltCallback(UART_HandleTypeDef *huart)
     s_tx_busy = 0U;
     uart_start_tx();
 }
-
-/* --- Captura del argumento del comando 'T' -------------------------------- */
-/* El comando de puesta en hora es el unico con argumento: tras la 'T' llegan
-   ocho caracteres con el formato HH:MM:SS. Se recogen aqui, en la ISR, porque
-   llegan de uno en uno; la validacion y la escritura del RTC se hacen en el
-   bucle principal, al tratar EV_CMD_SET_TIME. */
-#define TIME_ARG_LEN   8U        /* longitud exacta de "HH:MM:SS" */
-
-static volatile uint8_t s_time_capture = 0U;          /* 1 = capturando      */
-static volatile uint8_t s_time_idx     = 0U;          /* caracteres recibidos */
-static volatile char    s_time_arg[TIME_ARG_LEN + 1U];
-
-/* Peticion resuelta que consume la maquina de estados */
-static volatile uint8_t g_time_req_valid = 0U;   /* 0 = formato incorrecto */
-static volatile uint8_t g_time_req_hh    = 0U;
-static volatile uint8_t g_time_req_mm    = 0U;
-static volatile uint8_t g_time_req_ss    = 0U;
-
-/*
- * time_arg_parse
- * Convierte el buffer capturado en tres campos numericos. Devuelve 1 si la
- * cadena tiene la forma HH:MM:SS con valores dentro de rango, 0 en caso
- * contrario. No escribe en el RTC: solo interpreta.
- */
-static uint8_t time_arg_parse(void)
-{
-    const char *a = (const char *)s_time_arg;
-    uint8_t hh, mm, ss;
-    uint8_t i;
-
-    /* Posiciones fijas de los separadores */
-    if (a[2] != ':' || a[5] != ':') {
-        return 0U;
-    }
-    /* El resto deben ser digitos */
-    for (i = 0U; i < TIME_ARG_LEN; i++) {
-        if (i == 2U || i == 5U) continue;
-        if (a[i] < '0' || a[i] > '9') return 0U;
-    }
-
-    hh = (uint8_t)((a[0] - '0') * 10 + (a[1] - '0'));
-    mm = (uint8_t)((a[3] - '0') * 10 + (a[4] - '0'));
-    ss = (uint8_t)((a[6] - '0') * 10 + (a[7] - '0'));
-
-    /* Rangos de un reloj de 24 horas */
-    if (hh > 23U || mm > 59U || ss > 59U) {
-        return 0U;
-    }
-
-    g_time_req_hh = hh;
-    g_time_req_mm = mm;
-    g_time_req_ss = ss;
-    return 1U;
-}
+ 
 
 /*
  * HAL_UART_RxCpltCallback
  * La HAL la invoca al recibir un caracter. Traduce el caracter a un evento
  * de la maquina de estados y vuelve a armar la recepcion.
- *
- * Se aceptan mayusculas y minusculas para mayor comodidad del operador.
  */
 void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
 {
@@ -592,31 +512,8 @@ void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
 
     c = s_rx_byte;
 
-    /* Mientras se captura el argumento de 'T', los caracteres no se
-       interpretan como comandos: van al buffer hasta completar los ocho. */
-    if (s_time_capture) {
-        if (c == '\r' || c == '\n') {          /* cancelacion anticipada */
-            s_time_capture   = 0U;
-            g_time_req_valid = 0U;
-            fsm_post_event(EV_CMD_SET_TIME);
-        } else {
-            s_time_arg[s_time_idx++] = (char)c;
-            if (s_time_idx >= TIME_ARG_LEN) {
-                s_time_arg[TIME_ARG_LEN] = '\0';
-                s_time_capture   = 0U;
-                g_time_req_valid = time_arg_parse();
-                fsm_post_event(EV_CMD_SET_TIME);
-            }
-        }
-        HAL_UART_Receive_IT(&huart2, (uint8_t *)&s_rx_byte, 1U);
-        return;
-    }
 
     switch (c) {
-    case 't': case 'T':
-        s_time_capture = 1U;    /* los 8 caracteres siguientes son la hora */
-        s_time_idx     = 0U;
-        break;
     case 'c': case 'C': fsm_post_event(EV_CMD_CLEAR);   break;
     case 'x': case 'X': fsm_post_event(EV_CMD_MODE_X);  break;
     case 'y': case 'Y': fsm_post_event(EV_CMD_MODE_Y);  break;
@@ -632,17 +529,10 @@ void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
     default:            /* cualquier otro caracter se ignora */    break;
     }
 
-    /* Rearma la recepcion del siguiente byte. Omitir esta llamada deja la
-       UART sorda tras el primer caracter: es el error mas frecuente al
-       trabajar con HAL_UART_Receive_IT. */
     HAL_UART_Receive_IT(&huart2, (uint8_t *)&s_rx_byte, 1U);
 }
 
-/*
- * HAL_UART_ErrorCallback
- * Se invoca ante errores de trama, ruido, paridad o desbordamiento.
- * Rearma la recepcion para que un caracter corrupto no deje la UART muda.
- */
+
 void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart)
 {
     if (huart->Instance == USART2) {
@@ -699,7 +589,7 @@ static void adc_select_channel(uint8_t idx)
 
 void adc_init(void)
 {
-    __HAL_RCC_ADC1_CLK_ENABLE();   /* reloj del ADC1 (bus APB2) */
+    __HAL_RCC_ADC1_CLK_ENABLE();
 
     hadc1.Instance = ADC1;
 
@@ -707,20 +597,13 @@ void adc_init(void)
        El maximo admitido por el ADC del F411 es 36 MHz; DIV2 daria 50 MHz y
        violaria la especificacion. Alternativas: DIV2, DIV4, DIV6, DIV8. */
     hadc1.Init.ClockPrescaler = ADC_CLOCK_SYNC_PCLK_DIV4;
-
     hadc1.Init.Resolution = ADC_RESOLUTION_12B;
-    hadc1.Init.ScanConvMode          = DISABLE;  /* un solo canal por secuencia */
-    hadc1.Init.ContinuousConvMode    = DISABLE;  /* conversion unica bajo demanda */
+    hadc1.Init.ScanConvMode          = DISABLE;
+    hadc1.Init.ContinuousConvMode    = DISABLE;
     hadc1.Init.DiscontinuousConvMode = DISABLE;
     hadc1.Init.ExternalTrigConv      = ADC_SOFTWARE_START;
-                                        /* el disparo lo da el software desde
-                                           la ISR de TIM4. Alternativa: disparo
-                                           directo por TRGO de un temporizador */
     hadc1.Init.ExternalTrigConvEdge  = ADC_EXTERNALTRIGCONVEDGE_NONE;
     hadc1.Init.DataAlign             = ADC_DATAALIGN_RIGHT;
-                                        /* resultado justificado a la derecha:
-                                           el valor se lee directamente sin
-                                           desplazamientos */
     hadc1.Init.NbrOfConversion       = 1;
     hadc1.Init.DMAContinuousRequests = DISABLE;
     hadc1.Init.EOCSelection          = ADC_EOC_SINGLE_CONV;
@@ -1816,8 +1699,6 @@ static void print_help(void)
     uart_send_line(" d : informe de diagnostico del sistema");
     uart_send_line(" s : sondeo completo del bus I2C");
     uart_send_line(" o : conmuta la salida de 512 Hz del RTC por PC13");
-    uart_send_line(" T : pone el RTC en hora, formato THH:MM:SS");
-    uart_send_line("     ejemplo: T15:53:00 (24 h, sin pulsar Enter)");
     uart_send_line(" ? : esta ayuda");
     uart_send_line(" SW: pulsador del joystick -> cada coordenada salta al");
     uart_send_line("     extremo apuntado (+-999) o a cero si esta centrado");
@@ -2015,18 +1896,6 @@ void fsm_run(void)
                 uart_send_line("OK: PC13 saca 512 Hz generados por el RTC");
                 uart_send_line("    (32768/64; mide ahi para saber con que reloj cuenta)");
                 uart_send_line("    AVISO: no pulsar el boton azul con la salida activa");
-            }
-            break;
-
-        /* ---------- Puesta en hora del RTC ---------- */
-        case EV_CMD_SET_TIME:
-            if (g_time_req_valid) {
-                rtc_set_time(g_time_req_hh, g_time_req_mm, g_time_req_ss);
-                render_time();          /* refresca la fila 1 sin esperar al segundo */
-                uart_send_line("OK: hora actualizada");
-            } else {
-                uart_send_line("ERROR: formato invalido. Use THH:MM:SS");
-                uart_send_line("       ejemplo: T15:53:00");
             }
             break;
 
