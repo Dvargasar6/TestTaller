@@ -140,7 +140,6 @@ void        Error_Handler(void);
 /* --- system_clock -------------------------------------------------------- */
 void        system_clock_init(void);
 void        system_clock_mco_set(mco_src_t src);
-mco_src_t   system_clock_mco_get(void);
 const char *system_clock_mco_label(void);
 uint32_t    system_clock_mco_freq(void);
 uint8_t     system_clock_lse_ok(void);
@@ -148,7 +147,6 @@ uint8_t     system_clock_lse_ok(void);
 /* --- gpio ---------------------------------------------------------------- */
 void        gpio_init(void);
 void        gpio_led_toggle(void);
-void        gpio_led_write(uint8_t on);
 
 /* --- uart ---------------------------------------------------------------- */
 void        uart_init(void);
@@ -194,7 +192,7 @@ void        fsm_run(void);
 fsm_state_t fsm_get_state(void);
 void        fsm_enter_error(void);
 
-/* ISR: */
+/* --- isr ----------------------------------------------------------------- */
 
 void SysTick_Handler(void);
 void USART2_IRQHandler(void);
@@ -206,7 +204,7 @@ void RTC_WKUP_IRQHandler(void);
 
 
 /* ==========================================================================
- * MODULO system_clock
+ * system_clock
  *
  * Cadena de reloj implementada:
  *
@@ -241,51 +239,32 @@ static uint8_t   s_lse_ok   = 0;
  */
 void system_clock_init(void)
 {
-    RCC_OscInitTypeDef osc = {0};   /* configuracion de osciladores */
-    RCC_ClkInitTypeDef clk = {0};   /* configuracion de buses       */
+    RCC_OscInitTypeDef osc = {0};   // Configuracion de osciladores
+    RCC_ClkInitTypeDef clk = {0};   // Configuracion de buses
 
-    /* --- 1. Alimentacion del regulador interno -------------------------- */
-    /* Habilita el reloj del bloque PWR: sin el no se puede escribir en PWR->CR */
     __HAL_RCC_PWR_CLK_ENABLE();
-
-    /* Escala de voltaje 1: unica que admite 100 MHz en el F411.
-       Alternativas: SCALE2 (hasta 84 MHz) y SCALE3 (hasta 64 MHz), que
-       consumen menos corriente pero limitan la frecuencia maxima. */
     __HAL_PWR_VOLTAGESCALING_CONFIG(PWR_REGULATOR_VOLTAGE_SCALE1);
-
-    /* Permite escribir en el dominio de respaldo (Backup Domain), necesario
-       para arrancar el LSE y para configurar el RTC. */
     HAL_PWR_EnableBkUpAccess();
 
-    /* --- 2. Oscilador HSI y PLL (critico) ------------------------------- */
-    /* El LSE se configura APARTE, mas abajo. Motivo: muchas placas
-       NUCLEO-F411RE se sirven sin el cristal X2 de 32.768 kHz montado. Si el
-       LSE se configurase en la misma llamada, su fallo abortaria tambien la
-       configuracion del PLL y el sistema entero quedaria detenido en
-       Error_Handler, sin LCD, sin UART y sin LED de 250 ms. */
+    /* ---  Oscilador HSI y PLL  -------------------------------------------- */
+
     osc.OscillatorType      = RCC_OSCILLATORTYPE_HSI;
     osc.HSIState            = RCC_HSI_ON;                 /* enciende el HSI  */
     osc.HSICalibrationValue = RCC_HSICALIBRATION_DEFAULT; /* trim de fabrica  */
 
     osc.PLL.PLLState  = RCC_PLL_ON;              /* activa el PLL       */
     osc.PLL.PLLSource = RCC_PLLSOURCE_HSI;       /* entrada del PLL     */
-    osc.PLL.PLLM      = 8U;    /* divisor de entrada: 16 MHz / 8 = 2 MHz.
-                                  La entrada al VCO debe quedar entre
-                                  1 y 2 MHz; 2 MHz minimiza el jitter */
-    osc.PLL.PLLN      = 100U;  /* multiplicador: 2 MHz * 100 = 200 MHz.
-                                  El VCO debe quedar entre 100 y 432 MHz */
-    osc.PLL.PLLP      = RCC_PLLP_DIV2; /* 200 MHz / 2 = 100 MHz = SYSCLK.
-                                  Valores posibles: DIV2, DIV4, DIV6, DIV8 */
-    osc.PLL.PLLQ      = 4U;    /* rama para USB/SDIO: 200 MHz / 4 = 50 MHz.
-                                  No se usa en este proyecto, pero la HAL
-                                  exige un valor valido (2..15) */
+    osc.PLL.PLLM      = 8U;    // divisor de entrada: 16 MHz / 8 = 2 MHz.
+    osc.PLL.PLLN      = 100U;  // multiplicador: 2 MHz * 100 = 200 MHz.
+    osc.PLL.PLLP      = RCC_PLLP_DIV2; // 200 MHz / 2 = 100 MHz = SYSCLK.
+    osc.PLL.PLLQ      = 4U;
 
     if (HAL_RCC_OscConfig(&osc) != HAL_OK) {
-        Error_Handler();       /* fallo del PLL: este si es irrecuperable */
+        Error_Handler();     
     }
 
-    /* --- 3. Buses del sistema ------------------------------------------- */
-    /* Se indican los cuatro relojes que se van a modificar */
+    /* --- Buses del sistema -------------------------------------------------- */
+
     clk.ClockType      = RCC_CLOCKTYPE_HCLK  | RCC_CLOCKTYPE_SYSCLK |
                          RCC_CLOCKTYPE_PCLK1 | RCC_CLOCKTYPE_PCLK2;
     clk.SYSCLKSource   = RCC_SYSCLKSOURCE_PLLCLK; /* el PLL alimenta el sistema */
@@ -293,49 +272,35 @@ void system_clock_init(void)
     clk.APB1CLKDivider = RCC_HCLK_DIV2;           /* PCLK1 =  50 MHz (maximo)   */
     clk.APB2CLKDivider = RCC_HCLK_DIV1;           /* PCLK2 = 100 MHz            */
 
-    /* FLASH_LATENCY_3 = 3 estados de espera.
-       A 3.3 V la FLASH admite 30 MHz por estado de espera:
-         0 WS <= 30 MHz, 1 WS <= 60 MHz, 2 WS <= 90 MHz, 3 WS <= 100 MHz.
-       Un valor menor al necesario provoca lecturas erroneas de instrucciones. */
     if (HAL_RCC_ClockConfig(&clk, FLASH_LATENCY_3) != HAL_OK) {
         Error_Handler();
     }
 
-    /* Actualiza la variable global SystemCoreClock y reprograma el SysTick
-       para que siga generando interrupciones cada 1 ms con el nuevo HCLK. */
     SystemCoreClockUpdate();
     HAL_InitTick(TICK_INT_PRIORITY);
 
-    /* --- 4. Cristal LSE de 32.768 kHz (NO critico) ----------------------- */
-    /* Se intenta arrancar por separado. Si el cristal no esta montado o no
-       oscila, la llamada agota LSE_STARTUP_TIMEOUT (5 s por defecto) y
-       devuelve error, pero el sistema CONTINUA: el RTC recurrira al LSI y el
-       resto de funciones queda intacto. El diagnostico se emite por UART. */
+    /* ---  Cristal LSE de 32.768 kHz ----------------------------------------- */
+
     osc.OscillatorType = RCC_OSCILLATORTYPE_LSE;
     osc.PLL.PLLState   = RCC_PLL_NONE;   /* no volver a tocar el PLL ya activo */
     osc.LSEState       = RCC_LSE_ON;
-    /* Alternativa: RCC_LSE_BYPASS si se inyecta un reloj externo ya generado */
 
     s_lse_ok = (HAL_RCC_OscConfig(&osc) == HAL_OK) ? 1U : 0U;
 
+    // Si LSE no está disponible se inicia el oscilador LSI
     if (!s_lse_ok) {
-        /* Reserva: oscilador interno de baja velocidad. Permite que el RTC
-           siga contando y que el equipo sea diagnosticable, pero NO cumple el
-           enunciado: el LSI se detiene al desaparecer VDD, de modo que la
-           hora no sobrevive a la perdida de alimentacion. La causa debe
-           corregirse en el hardware (cristal X2 y puentes SB48/SB49). */
         osc.OscillatorType = RCC_OSCILLATORTYPE_LSI;
         osc.PLL.PLLState   = RCC_PLL_NONE;
         osc.LSIState       = RCC_LSI_ON;
         HAL_RCC_OscConfig(&osc);
     }
 
-    /* --- 5. Salida MCO1 por defecto ------------------------------------- */
+    // Se configura la salida del MCO (PA8) por defecto:
     system_clock_mco_set(MCO_SRC_PLL);
 }
 
 /*
- * system_clock_mco_set
+ * system_clock_mco_set:
  * Enruta la fuente indicada al pin PA8 (MCO1). Para PLL se utiliza el máximo prescaler (5)
  * para poder visualizarla mediante un osciloscopio.
  *
@@ -343,8 +308,6 @@ void system_clock_init(void)
  *   - LSE 32.768 kHz -> /1 = 32.768 kHz
  *   - PLL 100 MHz    -> /5 = 20 MHz
  *
- * HAL_RCC_MCOConfig se encarga internamente de habilitar el reloj de GPIOA y
- * de configurar PA8 como funcion alternativa AF0 a muy alta velocidad.
  */
 void system_clock_mco_set(mco_src_t src)
 {
@@ -357,8 +320,6 @@ void system_clock_mco_set(mco_src_t src)
 
     case MCO_SRC_LSE:
         HAL_RCC_MCOConfig(RCC_MCO1, RCC_MCO1SOURCE_LSE, RCC_MCODIV_1);
-        /* Si el cristal no oscila, MCO1 queda en reposo: se refleja con una
-           frecuencia de 0 para que el informe por UART no sea enganoso. */
         s_mco_freq = s_lse_ok ? LSE_VALUE : 0U;
         break;
 
@@ -366,18 +327,13 @@ void system_clock_mco_set(mco_src_t src)
     default:
         HAL_RCC_MCOConfig(RCC_MCO1, RCC_MCO1SOURCE_PLLCLK, RCC_MCODIV_5);
         s_mco_freq = HAL_RCC_GetSysClockFreq() / 5U;  /* 100 MHz / 5 = 20 MHz */
-        src = MCO_SRC_PLL;                   /* normaliza el valor guardado  */
+        src = MCO_SRC_PLL;                  
         break;
     }
 
     s_mco_src = src;   /* memoriza la seleccion para consultarla despues */
 }
 
-/* Devuelve la fuente MCO1 activa. */
-mco_src_t system_clock_mco_get(void)
-{
-    return s_mco_src;
-}
 
 /* Devuelve una cadena corta describiendo la senal presente en PA8. */
 const char *system_clock_mco_label(void)
@@ -403,10 +359,9 @@ uint32_t system_clock_mco_freq(void)
 }
 
 /* ==========================================================================
- * 6. MODULO gpio
+ * gpio
  *    Pines discretos: LED en PH1 y pulsador SW del joystick en PB5.
- *    Los pines de periferico (ADC, UART, I2C, MCO) se configuran en la
- *    seccion del MSP, que es el lugar que la HAL reserva para ello.
+ *    
  * ========================================================================== */
 
 /*
@@ -442,18 +397,11 @@ void gpio_init(void)
 }
 
 
-/* Invierte el nivel logico del LED. Se llama desde la ISR de TIM3. */
 void gpio_led_toggle(void)
 {
     HAL_GPIO_TogglePin(LED_GPIO_PORT, LED_PIN);
 }
 
-/* Fija el LED a un estado concreto: on distinto de 0 lo enciende. */
-void gpio_led_write(uint8_t on)
-{
-    HAL_GPIO_WritePin(LED_GPIO_PORT, LED_PIN,
-                      on ? GPIO_PIN_SET : GPIO_PIN_RESET);
-}
 
 /* ==========================================================================
  * 7. MODULO uart
@@ -760,9 +708,7 @@ void adc_init(void)
        violaria la especificacion. Alternativas: DIV2, DIV4, DIV6, DIV8. */
     hadc1.Init.ClockPrescaler = ADC_CLOCK_SYNC_PCLK_DIV4;
 
-    hadc1.Init.Resolution = ADC_RESOLUTION_12B;  /* 0..4095. Alternativas:
-                                        10B, 8B, 6B; menor resolucion implica
-                                        conversiones mas rapidas */
+    hadc1.Init.Resolution = ADC_RESOLUTION_12B;
     hadc1.Init.ScanConvMode          = DISABLE;  /* un solo canal por secuencia */
     hadc1.Init.ContinuousConvMode    = DISABLE;  /* conversion unica bajo demanda */
     hadc1.Init.DiscontinuousConvMode = DISABLE;
@@ -1445,12 +1391,13 @@ uint8_t  lcd_is_present(void)  { return s_present; }
 uint8_t  lcd_address(void)     { return s_addr7;   }
 uint32_t lcd_error_count(void) { return s_errors;  }
 
+
 /* ==========================================================================
- * 11. MODULO timer
+ * MODULO timer
  *     TIM3 (LED a 250 ms) y TIM4 (base de tiempo de 100 ms).
  *
  *     Calculo de la temporizacion:
- *       f_TIM = f_APB1 * 2 = 50 MHz * 2 = 100 MHz
+ *       f_TIM = 100 MHz
  *       f_cnt = f_TIM / (PSC + 1)
  *       T     = (ARR + 1) / f_cnt
  *
@@ -1470,23 +1417,16 @@ void timer_init(void)
     __HAL_RCC_TIM3_CLK_ENABLE();         /* reloj del periferico TIM3      */
 
     htim3.Instance           = TIM3;
-    htim3.Init.Prescaler     = 10000U - 1U;  /* divide 100 MHz hasta 10 kHz */
-    htim3.Init.CounterMode   = TIM_COUNTERMODE_UP;  /* cuenta 0 -> ARR.
-                                        Alternativas: DOWN, CENTERALIGNED1/2/3 */
-    htim3.Init.Period        = 2500U - 1U;   /* 2500 pasos de 100 us = 250 ms */
-    htim3.Init.ClockDivision = TIM_CLOCKDIVISION_DIV1;  /* divisor del filtro
-                                        digital de las entradas, no del contador */
-    htim3.Init.AutoReloadPreload = TIM_AUTORELOAD_PRELOAD_DISABLE;
-                                        /* ARR se escribe de inmediato; con
-                                           PRELOAD_ENABLE se aplicaria en el
-                                           siguiente evento de actualizacion */
+    htim3.Init.Prescaler     = 10000U - 1U;
+    htim3.Init.CounterMode   = TIM_COUNTERMODE_UP;  // cuenta 0 -> ARR.
+    htim3.Init.Period        = 2500U - 1U;
+    htim3.Init.ClockDivision = TIM_CLOCKDIVISION_DIV1; 
+    htim3.Init.AutoReloadPreload = TIM_AUTORELOAD_PRELOAD_DISABLE; // DUDA --------------
 
     if (HAL_TIM_Base_Init(&htim3) != HAL_OK) {
         Error_Handler();
     }
 
-    /* Reloj interno del microcontrolador como fuente del contador.
-       Alternativas: ETR externo, o el reloj de otro temporizador (ITRx). */
     src.ClockSource = TIM_CLOCKSOURCE_INTERNAL;
     if (HAL_TIM_ConfigClockSource(&htim3, &src) != HAL_OK) {
         Error_Handler();
@@ -1526,22 +1466,12 @@ void timer_init(void)
     HAL_NVIC_EnableIRQ(TIM3_IRQn);
     HAL_NVIC_SetPriority(TIM4_IRQn, 7, 0);
     HAL_NVIC_EnableIRQ(TIM4_IRQn);
-
-    /* _IT arranca el contador y habilita la interrupcion de actualizacion.
-       La variante HAL_TIM_Base_Start() arrancaria el contador sin interrupcion,
-       obligando a sondear el flag, lo que el enunciado prohibe. */
     HAL_TIM_Base_Start_IT(&htim3);
     HAL_TIM_Base_Start_IT(&htim4);
 }
 
 /*
- * HAL_TIM_PeriodElapsedCallback
- * Callback comun a todos los temporizadores: la HAL la invoca desde
- * HAL_TIM_IRQHandler cuando el contador desborda. Se distingue el origen
- * comparando el puntero de instancia.
- *
- * Esta funcion se ejecuta en contexto de interrupcion: debe ser breve y no
- * puede usar HAL_Delay ni operaciones de I2C.
+ * Callback para ambos timers (TIM3 y TIM4):
  */
 void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
 {
@@ -2293,41 +2223,6 @@ void HAL_GPIO_EXTI_Callback(uint16_t pin)
     fsm_post_event(EV_BUTTON);
 }
 
-/* ==========================================================================
- * 15. Stubs de llamadas al sistema que exige newlib
- *     En un sistema bare-metal no hay sistema operativo, por lo que se
- *     proporcionan implementaciones minimas para satisfacer al enlazador.
- * ========================================================================== */
-
-/* Puntero al final de la region estatica; lo define el linker script */
-extern int _end;
-
-/*
- * _sbrk: reserva memoria para el heap (usado por malloc).
- * Avanza un puntero desde el final de .bss.
- */
-void *_sbrk(int incr)
-{
-    static unsigned char *heap = NULL;  /* posicion actual del heap */
-    unsigned char *prev;
-
-    if (heap == NULL) {
-        heap = (unsigned char *)&_end;  /* primera llamada: arranca en _end */
-    }
-    prev = heap;
-    heap += incr;
-    return (void *)prev;
-}
-
-int  _close(int file)                       { (void)file; return -1; }
-int  _fstat(int file, struct stat *st)      { (void)file; st->st_mode = S_IFCHR; return 0; }
-int  _isatty(int file)                      { (void)file; return 1; }
-int  _lseek(int file, int ptr, int dir)     { (void)file; (void)ptr; (void)dir; return 0; }
-int  _read(int file, char *ptr, int len)    { (void)file; (void)ptr; (void)len; return 0; }
-int  _write(int file, char *ptr, int len)   { (void)file; (void)ptr; return len; }
-void _exit(int status)                      { (void)status; while (1) { } }
-int  _kill(int pid, int sig)                { (void)pid; (void)sig; errno = EINVAL; return -1; }
-int  _getpid(void)                          { return 1; }
 
 /* ==========================================================================
  * 16. Punto de entrada
