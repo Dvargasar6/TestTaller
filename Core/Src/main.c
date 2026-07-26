@@ -49,9 +49,9 @@
 #define LCD_COLS           20U
 #define LCD_ROWS            4U
 
-/* --- UART ----------------------------------------------------------------- */
-#define UART_TX_BUF_SIZE   512U           /* potencia de 2: modulo barato    */
 
+/* --- UART ----------------------------------------------------------------- */
+#define UART_TX_BUF_SIZE   512U          
 
 
 /* --- RTC ------------------------------------------------------------------ */
@@ -60,25 +60,17 @@
 #define RTC_BACKUP_SIGNATURE   0x32F2A5C3U
 
 
+
 /* ==========================================================================
- * 2. Tipos propios del proyecto
+ * Tipos propios del proyecto
  * ========================================================================== */
 
 /*
- * mco_src_t: fuentes seleccionables para la salida MCO1 (PA8).
- */
-typedef enum {
-    MCO_SRC_HSI = 0,   /* oscilador interno de alta velocidad, 16 MHz     */
-    MCO_SRC_LSE,       /* cristal externo de baja velocidad, 32.768 kHz   */
-    MCO_SRC_PLL,       /* salida del PLL principal, 100 MHz               */
-    MCO_SRC_COUNT      /* numero de fuentes (util para validar indices)   */
-} mco_src_t;
-
-/*
- * Estados de la maquina de estados.
+ * Estados principales de la FSM:
  *   ST_INIT    : arranque; mensaje de bienvenida.
  *   ST_IDLE    : sin modo seleccionado; la linea 2 muestra el texto movil.
- *   ST_MODE_X  : modo X activo.       ST_MODE_Y : modo Y activo.
+ *   ST_MODE_X  : modo X activo.       
+ *   ST_MODE_Y : modo Y activo.
  *   ST_MESSAGE : mensaje temporal; al expirar se vuelve al estado guardado.
  *   ST_ERROR   : fallo irrecuperable de un periferico.
  */
@@ -91,6 +83,18 @@ typedef enum {
     ST_ERROR,
     ST_COUNT
 } fsm_state_t;
+
+/*
+ * mco_src_t: fuentes seleccionables para la salida MCO1 (PA8).
+ */
+typedef enum {
+    MCO_SRC_HSI = 0,   /* oscilador interno de alta velocidad, 16 MHz     */
+    MCO_SRC_LSE,       /* cristal externo de baja velocidad, 32.768 kHz   */
+    MCO_SRC_PLL,       /* salida del PLL principal, 100 MHz               */
+    MCO_SRC_COUNT      /* numero de fuentes (util para validar indices)   */
+} mco_src_t;
+
+
 
 /* Eventos que consume la maquina de estados */
 typedef enum {
@@ -116,8 +120,7 @@ typedef enum {
 
 
 /* ==========================================================================
- * 3. Manejadores globales de periferico
- *    Son globales porque las ISR y varios modulos necesitan alcanzarlos.
+ * Manejadores globales de periferico:
  * ========================================================================== */
 
 UART_HandleTypeDef huart2;
@@ -128,9 +131,7 @@ TIM_HandleTypeDef  htim3;   /* base de 250 ms para el LED */
 TIM_HandleTypeDef  htim4;   /* base de 100 ms del sistema */
 
 /* ==========================================================================
- * 4. Prototipos
- *    Al no haber cabeceras, se declaran aqui todas las funciones para que el
- *    orden de definicion dentro del archivo no imponga restricciones.
+ * Funciones propias del proyecto:
  * ========================================================================== */
 
 /* --- comun --------------------------------------------------------------- */
@@ -203,8 +204,9 @@ void TIM4_IRQHandler(void);
 void EXTI9_5_IRQHandler(void);
 void RTC_WKUP_IRQHandler(void);
 
+
 /* ==========================================================================
- * 5. MODULO system_clock
+ * MODULO system_clock
  *
  * Cadena de reloj implementada:
  *
@@ -232,7 +234,7 @@ static uint32_t  s_mco_freq = 20000000U;
 static uint8_t   s_lse_ok   = 0;
 
 /*
- * system_clock_init
+ * system_clock_init:
  * Configura la alimentacion, la latencia de FLASH, los osciladores y los buses.
  * Debe llamarse inmediatamente despues de HAL_Init() y antes de cualquier
  * inicializacion de periferico.
@@ -408,53 +410,37 @@ uint32_t system_clock_mco_freq(void)
  * ========================================================================== */
 
 /*
- * gpio_init
- * Habilita los relojes de los puertos implicados y configura cada pin.
- * Nota: en el STM32F4 los relojes de periferico estan apagados tras el reset;
- * escribir en los registros de un puerto sin reloj no produce ningun efecto
- * y tampoco genera error, lo que hace que el fallo sea dificil de detectar.
+ * gpio_init:
+ * Configuracion de los pines PH1 para el LED y PB5 para el SW.
  */
 void gpio_init(void)
 {
-    GPIO_InitTypeDef gpio = {0};   /* estructura de configuracion de pin */
+    GPIO_InitTypeDef gpio = {0};
 
     /* --- Relojes de los puertos utilizados ----------------------------- */
     __HAL_RCC_GPIOH_CLK_ENABLE();   /* puerto H: LED en PH1               */
     __HAL_RCC_GPIOB_CLK_ENABLE();   /* puerto B: pulsador en PB5          */
 
     /* --- LED en PH1 ----------------------------------------------------- */
-    /* Estado inicial apagado, escrito antes de configurar el pin como salida
-       para evitar un pulso espurio al habilitar el driver de salida. */
-    HAL_GPIO_WritePin(LED_GPIO_PORT, LED_PIN, GPIO_PIN_RESET);
 
+    HAL_GPIO_WritePin(LED_GPIO_PORT, LED_PIN, GPIO_PIN_RESET);
     gpio.Pin   = LED_PIN;
-    gpio.Mode  = GPIO_MODE_OUTPUT_PP;  /* push-pull: el pin puede forzar 0 y 1.
-                                        Alternativa: GPIO_MODE_OUTPUT_OD
-                                        (drenador abierto), que solo fuerza 0 */
-    gpio.Pull  = GPIO_NOPULL;          /* sin resistencias internas: es salida  */
-    gpio.Speed = GPIO_SPEED_FREQ_LOW;  /* 2 MHz basta para 4 Hz; velocidades
-                                        mayores solo aumentan el ruido y el
-                                        consumo. Alternativas: MEDIUM, HIGH,
-                                        VERY_HIGH */
+    gpio.Mode  = GPIO_MODE_OUTPUT_PP;  // push-pull: el pin puede forzar 0 y 1.
+    gpio.Pull  = GPIO_NOPULL;          // sin resistencias internas: es salida
+    gpio.Speed = GPIO_SPEED_FREQ_LOW;  // 2 MHz basta para 4 Hz;
     HAL_GPIO_Init(LED_GPIO_PORT, &gpio);
 
     /* --- Pulsador SW del joystick en PB5 -------------------------------- */
     gpio.Pin  = JOY_SW_PIN;
-    gpio.Mode = GPIO_MODE_IT_FALLING;  /* interrupcion en flanco de bajada.
-                                        El SW del joystick cortocircuita el
-                                        pin a GND al pulsarlo. Alternativas:
-                                        IT_RISING, IT_RISING_FALLING */
-    gpio.Pull = GPIO_PULLUP;           /* pull-up interna: el pin reposa en 1
-                                        y cae a 0 al pulsar. Evita anadir una
-                                        resistencia externa */
+    gpio.Mode = GPIO_MODE_IT_FALLING;  // Interrupcion en flanco de bajada
+    gpio.Pull = GPIO_PULLUP;
     HAL_GPIO_Init(JOY_SW_GPIO_PORT, &gpio);
 
     /* --- Habilitacion de la interrupcion en el NVIC ---------------------- */
-    /* Prioridad de expropiacion 8, subprioridad 0. Valor alto = prioridad
-       baja: el pulsador no debe interferir con la UART ni con el ADC. */
     HAL_NVIC_SetPriority(JOY_SW_EXTI_IRQn, 8, 0);
     HAL_NVIC_EnableIRQ(JOY_SW_EXTI_IRQn);
 }
+
 
 /* Invierte el nivel logico del LED. Se llama desde la ISR de TIM3. */
 void gpio_led_toggle(void)
@@ -2350,8 +2336,7 @@ int  _getpid(void)                          { return 1; }
 int main(void)
 {
     /* --- Capa de arranque ------------------------------------------------ */
-    HAL_Init();     /* configura la FLASH, el SysTick a 1 ms y llama a
-                       HAL_MspInit(). Debe ser la primera llamada. */
+    HAL_Init();
 
     /* Cuatro bits de prioridad de expropiacion y ninguno de subprioridad.
        Simplifica el diseno: el numero que se pasa a HAL_NVIC_SetPriority es
@@ -2377,25 +2362,23 @@ int main(void)
 }
 
 /*
- * Error_Handler
- * Punto unico de fallo. Deshabilita las interrupciones y hace parpadear el
+ * Error_Handler:
+ * Activa el estado ST_ERROR, deshabilita las interrupciones y hace parpadear el
  * LED muy rapido para que el error sea visible sin necesidad de depurador.
  */
 void Error_Handler(void)
 {
-    fsm_enter_error();   /* deja constancia del estado antes de detener todo */
-
+    fsm_enter_error();
     __disable_irq();
 
     while (1) {
         HAL_GPIO_TogglePin(LED_GPIO_PORT, LED_PIN);
-        /* Retardo por bucle: HAL_Delay depende del SysTick, que esta
-           deshabilitado junto con el resto de interrupciones. */
         for (volatile uint32_t i = 0; i < 500000U; i++) {
             __NOP();
         }
     }
 }
+
 
 #ifdef USE_FULL_ASSERT
 /*
