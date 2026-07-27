@@ -21,7 +21,7 @@
  *      c  coordenadas a cero     x  modo X          y  modo Y
  *      +  incrementa             -  decrementa      o: 512 Hz -> PC13
  *      h  MCO1 = HSI             l  MCO1 = LSE      p  MCO1 = PLL
- *      d  diagnostico I2C        s  sondeo I2C      ?  ayuda
+ *      d  diagnostico I2C        ?  ayuda
  *      
  */
 
@@ -108,8 +108,7 @@ typedef enum {
     EV_CMD_MCO_PLL,    /* 'p' recibido por UART                      */
     EV_CMD_HELP,       /* '?' recibido por UART                      */
     EV_CMD_DIAG,       /* 'd': informe de estado de los perifericos  */
-    EV_CMD_SCAN,       /* 's': sondeo completo del bus I2C           */
-    EV_CMD_CALIB,      /* 'o': conmuta la salida de 512 Hz por PC13   */
+    EV_CMD_CALIB,      /* 'o': conmuta la salida de 512 Hz por PC13  */
     EV_BUTTON,         /* pulsador del joystick (EXTI)               */
     EV_TICK_100MS,     /* desbordamiento de TIM4                     */
     EV_SECOND,         /* despertador del RTC, una vez por segundo   */
@@ -177,7 +176,6 @@ void        lcd_print_line(uint8_t row, const char *s);
 uint8_t     lcd_is_present(void);
 uint8_t     lcd_address(void);
 uint32_t    lcd_error_count(void);
-void        lcd_bus_scan_report(void);
 
 /* --- timer --------------------------------------------------------------- */
 void        timer_init(void);
@@ -522,7 +520,6 @@ void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
     case 'l': case 'L': fsm_post_event(EV_CMD_MCO_LSE); break;
     case 'p': case 'P': fsm_post_event(EV_CMD_MCO_PLL); break;
     case 'd': case 'D': fsm_post_event(EV_CMD_DIAG);    break;
-    case 's': case 'S': fsm_post_event(EV_CMD_SCAN);    break;
     case 'o': case 'O': fsm_post_event(EV_CMD_CALIB);   break;
     case '?':           fsm_post_event(EV_CMD_HELP);    break;
     default:            /* cualquier otro caracter se ignora */    break;
@@ -945,10 +942,6 @@ static uint8_t lcd_tx(uint8_t *data, uint16_t n)
 {
     HAL_StatusTypeDef st;
 
-    /* La HAL espera la direccion de 8 bits: el bit 0 queda reservado al
-       sentido de la transferencia, de ahi el desplazamiento a la izquierda.
-       Pasar 0x27 en lugar de 0x4E es el error mas frecuente al portar codigo
-       de Arduino, donde la libreria Wire espera los 7 bits sin desplazar. */
     st = HAL_I2C_Master_Transmit(&hi2c1, (uint16_t)(s_addr7 << 1), data, n, 50U);
 
     if (st != HAL_OK) {
@@ -1020,41 +1013,6 @@ static void i2c_bus_init(void)
     }
 }
 
-/*
- * lcd_bus_scan_report
- * Recorre todas las direcciones validas de 7 bits e informa por la consola de
- * cuales responden. Es la herramienta de diagnostico decisiva: distingue un
- * problema de direccion (responde algo, pero en otra direccion) de un problema
- * de cableado o alimentacion (no responde nadie).
- */
-void lcd_bus_scan_report(void)
-{
-    char    buf[48];
-    uint8_t found = 0U;
-    uint8_t a;
-
-    uart_send_line("");
-    uart_send_line("--- Sondeo del bus I2C1 ---");
-
-    /* 0x00 a 0x07 y 0x78 a 0x7F estan reservadas por la especificacion I2C */
-    for (a = 0x08U; a <= 0x77U; a++) {
-        if (HAL_I2C_IsDeviceReady(&hi2c1, (uint16_t)(a << 1), 2U, 5U) == HAL_OK) {
-            snprintf(buf, sizeof(buf), "  dispositivo en 0x%02X", (unsigned)a);
-            uart_send_line(buf);
-            found++;
-        }
-    }
-
-    if (found == 0U) {
-        uart_send_line("  NINGUN dispositivo responde.");
-        uart_send_line("  Revisar: alimentacion del modulo, SDA/SCL sin cruzar,");
-        uart_send_line("  GND comun y resistencias de pull-up.");
-    } else {
-        snprintf(buf, sizeof(buf), "  total: %u dispositivo(s)", (unsigned)found);
-        uart_send_line(buf);
-    }
-    uart_send_line("---------------------------");
-}
 
 /* --- Inicializacion del controlador -------------------------------------- */
 void lcd_init(void)
@@ -1065,12 +1023,10 @@ void lcd_init(void)
     dwt_init();
     i2c_bus_init();
 
-    /* Deteccion automatica de la direccion. En lugar de probar solo 0x27 y
-       0x3F se recorren los dos rangos completos que puede ocupar el expansor
-       segun el estado de sus puentes A0/A1/A2:
+    /* Deteccion automatica de la direccion.
          PCF8574  -> 0x20 a 0x27
          PCF8574A -> 0x38 a 0x3F
-       Asi el firmware funciona con cualquier modulo comercial sin recompilar. */
+     */
     s_present = 0U;
 
     for (a = 0x20U; a <= 0x27U; a++) {
@@ -1092,26 +1048,23 @@ void lcd_init(void)
         uart_send_line(buf);
     } else {
         uart_send_line("LCD: NO se detecto ningun expansor I2C.");
-        lcd_bus_scan_report();
-        return;   /* sin dispositivo no tiene sentido enviar la secuencia */
+        return;
     }
 
     /* Secuencia de arranque prescrita en la hoja de datos del HD44780 */
-    HAL_Delay(50);              /* espera a que VCC se estabilice (>40 ms) */
+    HAL_Delay(50);
 
-    lcd_pulse_nibble(0x30U | s_backlight);  HAL_Delay(5);  /* 8 bits, intento 1 */
-    lcd_pulse_nibble(0x30U | s_backlight);  HAL_Delay(1);  /* intento 2         */
-    lcd_pulse_nibble(0x30U | s_backlight);  HAL_Delay(1);  /* intento 3         */
-    lcd_pulse_nibble(0x20U | s_backlight);  HAL_Delay(1);  /* conmuta a 4 bits  */
+    lcd_pulse_nibble(0x30U | s_backlight);  HAL_Delay(5);
+    lcd_pulse_nibble(0x30U | s_backlight);  HAL_Delay(1);
+    lcd_pulse_nibble(0x30U | s_backlight);  HAL_Delay(1);
+    lcd_pulse_nibble(0x20U | s_backlight);  HAL_Delay(1);
 
     lcd_command(0x28U);   /* Function set: 4 bits, 2 lineas logicas, fuente 5x8 */
     lcd_command(0x08U);   /* Display off                                        */
     lcd_command(0x01U);   /* Clear display                                      */
     HAL_Delay(2);         /* el borrado tarda 1.52 ms                           */
     lcd_command(0x06U);   /* Entry mode: incrementa el cursor, sin desplazar    */
-    lcd_command(0x0CU);   /* Display on, cursor oculto, sin parpadeo.
-                             Alternativas: 0x0E muestra el cursor, 0x0F lo hace
-                             parpadear                                          */
+    lcd_command(0x0CU);   
 
     if (s_errors != 0U) {
         snprintf(buf, sizeof(buf), "LCD: %lu fallos I2C durante el arranque",
@@ -1176,7 +1129,7 @@ uint32_t lcd_error_count(void) { return s_errors;  }
 
 
 /* ==========================================================================
- * MODULO timer
+ * timer
  *     TIM3 (LED a 250 ms) y TIM4 (base de tiempo de 100 ms).
  *
  *     Calculo de la temporizacion:
@@ -1779,10 +1732,6 @@ void fsm_run(void)
         /* ---------- Diagnostico ---------- */
         case EV_CMD_DIAG:
             print_diagnostics();
-            break;
-
-        case EV_CMD_SCAN:
-            lcd_bus_scan_report();
             break;
 
         /* ---------- Salida de verificacion del RTC ---------- */
