@@ -955,7 +955,6 @@ static uint8_t lcd_tx(uint8_t *data, uint16_t n)
  * lcd_send
  * Envia un byte completo al controlador en dos nibbles, con los cuatro
  * estados de la linea EN agrupados en una unica transaccion I2C.
- * mode = 0x00 -> comando (RS = 0);  mode = 0x01 -> dato (RS = 1).
  */
 static void lcd_send(uint8_t value, uint8_t mode)
 {
