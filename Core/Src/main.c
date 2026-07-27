@@ -162,7 +162,6 @@ int8_t      adc_joystick_dir_y(void);
 /* --- rtc ----------------------------------------------------------------- */
 void        rtc_init(void);
 void        rtc_get_time(RTC_TimeTypeDef *t, RTC_DateTypeDef *d);
-void        rtc_set_time(uint8_t hh, uint8_t mm, uint8_t ss);
 uint8_t     rtc_clk_source(void);              /* bits RTCSEL de RCC_BDCR   */
 const char *rtc_clk_source_label(void);
 void        rtc_calib_output_set(uint8_t on);  /* 512 Hz por PC13           */
@@ -542,12 +541,8 @@ void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart)
 }
 
 /* ==========================================================================
- * 8. MODULO adc_joystick
+ * adc_joystick
  *    Adquisicion de los dos ejes del joystick con ADC1 en modo interrupcion.
- *
- *    Estrategia: el ADC del STM32F4 dispone de un unico registro de datos.
- *    Para leer dos canales sin DMA se convierte de uno en uno y se conmuta el
- *    canal dentro del callback de fin de conversion:
  *
  *      TIM4 (100 ms) --> adc_joystick_start() --> conversion canal IN0
  *             callback --> guarda VRX, selecciona IN1, arranca de nuevo
@@ -556,8 +551,7 @@ void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart)
  *    Conexionado: VRX -> PA0 (IN0), VRY -> PA1 (IN1), SW -> PB5.
  * ========================================================================== */
 
-/* Indice del canal en curso: 0 = VRX (IN0), 1 = VRY (IN1). volatile porque
-   se modifica dentro de una interrupcion y se lee fuera de ella. */
+/* Indice del canal en curso: 0 = VRX (IN0), 1 = VRY (IN1). */
 static volatile uint8_t  s_channel = 0;
 
 /* Ultimas muestras validas de cada eje */
@@ -567,20 +561,15 @@ static volatile uint16_t s_raw_y = JOY_CENTER;
 /*
  * adc_select_channel
  * Programa el canal que ocupara el primer puesto de la secuencia de conversion.
- * Funcion interna (static): no forma parte de la interfaz del modulo.
  */
 static void adc_select_channel(uint8_t idx)
 {
     ADC_ChannelConfTypeDef ch = {0};
 
     ch.Channel      = (idx == 0) ? ADC_CHANNEL_0 : ADC_CHANNEL_1;
-    ch.Rank         = 1;   /* primera y unica posicion de la secuencia */
+    ch.Rank         = 1;  
     ch.SamplingTime = ADC_SAMPLETIME_84CYCLES;
-    /* Tiempo de muestreo: 84 ciclos de ADCCLK. Debe ser suficiente para que el
-       condensador de muestreo se cargue a traves de la impedancia de la fuente.
-       El potenciometro del joystick ronda los 10 kohm, valor alto, por lo que
-       se toma un tiempo generoso. Alternativas: 3, 15, 28, 56, 112, 144, 480
-       ciclos. Un tiempo demasiado corto produce lecturas bajas y ruidosas. */
+
 
     if (HAL_ADC_ConfigChannel(&hadc1, &ch) != HAL_OK) {
         Error_Handler();
@@ -593,10 +582,7 @@ void adc_init(void)
 
     hadc1.Instance = ADC1;
 
-    /* ADCCLK = PCLK2 / 4 = 100 MHz / 4 = 25 MHz.
-       El maximo admitido por el ADC del F411 es 36 MHz; DIV2 daria 50 MHz y
-       violaria la especificacion. Alternativas: DIV2, DIV4, DIV6, DIV8. */
-    hadc1.Init.ClockPrescaler = ADC_CLOCK_SYNC_PCLK_DIV4;
+    hadc1.Init.ClockPrescaler = ADC_CLOCK_SYNC_PCLK_DIV4;  // 25 MHz. Maximo 36 MHz.
     hadc1.Init.Resolution = ADC_RESOLUTION_12B;
     hadc1.Init.ScanConvMode          = DISABLE;
     hadc1.Init.ContinuousConvMode    = DISABLE;
@@ -607,30 +593,26 @@ void adc_init(void)
     hadc1.Init.NbrOfConversion       = 1;
     hadc1.Init.DMAContinuousRequests = DISABLE;
     hadc1.Init.EOCSelection          = ADC_EOC_SINGLE_CONV;
-                                        /* la bandera EOC se activa al terminar
-                                           cada conversion individual */
 
     if (HAL_ADC_Init(&hadc1) != HAL_OK) {
         Error_Handler();
     }
 
-    adc_select_channel(0);   /* deja seleccionado VRX para la primera lectura */
+    adc_select_channel(0);
 
-    /* Prioridad 6: por debajo de la UART, por encima de los temporizadores */
     HAL_NVIC_SetPriority(ADC_IRQn, 6, 0);
     HAL_NVIC_EnableIRQ(ADC_IRQn);
 }
 
 /*
  * adc_joystick_start
- * Inicia la secuencia de dos conversiones. Se invoca desde la ISR de TIM4,
- * por lo que debe retornar de inmediato.
+ * Inicia la secuencia de dos conversiones.
  */
 void adc_joystick_start(void)
 {
-    s_channel = 0;              /* la secuencia empieza siempre por VRX */
+    s_channel = 0;              // la secuencia empieza siempre por VRX
     adc_select_channel(0);
-    HAL_ADC_Start_IT(&hadc1);   /* arranca la conversion con interrupcion EOC */
+    HAL_ADC_Start_IT(&hadc1);   // arranca la conversion con interrupcion EOC
 }
 
 /*
@@ -674,18 +656,18 @@ static int8_t adc_dir(uint16_t raw)
 int8_t adc_joystick_dir_x(void) { return adc_dir(s_raw_x); }
 int8_t adc_joystick_dir_y(void) { return adc_dir(s_raw_y); }
 
+
+
+
+
 /* ==========================================================================
- * 9. MODULO rtc
+ * rtc
  *    RTC interno alimentado por el LSE, con despertador de 1 s.
  *
  *    Cadena de division del RTC:
  *      f_ck_spre = LSE / ((AsynchPrediv + 1) * (SynchPrediv + 1))
  *                = 32768 / (128 * 256) = 1 Hz
  *
- *    El RTC reside en el dominio de respaldo, alimentado desde VBAT cuando
- *    desaparece VDD: con pila, la cuenta sobrevive al corte de alimentacion.
- *    Se usa RTC_BKP_DR0 como testigo para no reinicializar la hora en cada
- *    arranque.
  * ========================================================================== */
 
 /* Bandera puesta a 1 por la interrupcion de despertador cada segundo.
@@ -693,14 +675,13 @@ int8_t adc_joystick_dir_y(void) { return adc_dir(s_raw_y); }
 volatile uint8_t g_rtc_second_flag = 0;
 
 /* ------------------------------------------------------------------------
- * Conversion de las macros __DATE__ y __TIME__ del compilador.
- * Permite que, la primera vez que se programa la placa, el RTC arranque con
- * la fecha y hora reales del momento de compilacion en lugar de un valor fijo.
- * __DATE__ tiene el formato "Jul 21 2026"; __TIME__ el formato "14:35:07".
+ * Conversion de las macros __DATE__ y __TIME__ del compilador
+ * a variables.
+ * __DATE__ = "Jul 21 2026"; __TIME__ = "14:35:07".
  * ---------------------------------------------------------------------- */
+
 static uint8_t build_month(void)
 {
-    /* Tabla de las tres primeras letras de cada mes en ingles */
     static const char months[] = "JanFebMarAprMayJunJulAugSepOctNovDec";
     const char *d = __DATE__;
     uint8_t i;
@@ -709,7 +690,7 @@ static uint8_t build_month(void)
         if (d[0] == months[i * 3] &&
             d[1] == months[i * 3 + 1] &&
             d[2] == months[i * 3 + 2]) {
-            return (uint8_t)(i + 1U);   /* los meses del RTC van de 1 a 12 */
+            return (uint8_t)(i + 1U); 
         }
     }
     return 1U;
@@ -718,7 +699,6 @@ static uint8_t build_month(void)
 static uint8_t build_day(void)
 {
     const char *d = __DATE__;
-    /* La posicion 4 es un espacio para los dias de un digito */
     uint8_t tens = (d[4] == ' ') ? 0U : (uint8_t)(d[4] - '0');
     return (uint8_t)(tens * 10U + (uint8_t)(d[5] - '0'));
 }
@@ -726,8 +706,7 @@ static uint8_t build_day(void)
 static uint8_t build_year(void)
 {
     const char *d = __DATE__;
-    /* El RTC almacena solo los dos ultimos digitos del ano */
-    return (uint8_t)((d[9] - '0') * 10 + (d[10] - '0'));
+    return (uint8_t)((d[7] - '0')*1000 + (d[8] - '0')*100 + (d[9] - '0')*10 + (d[10] - '0'));
 }
 
 static uint8_t build_field(uint8_t offset)
@@ -741,17 +720,10 @@ void rtc_init(void)
     RTC_TimeTypeDef          time = {0};
     RTC_DateTypeDef          date = {0};
     RCC_PeriphCLKInitTypeDef pclk = {0};
-    uint32_t src_wanted;      /* fuente de reloj elegida para el RTC   */
-    uint32_t prediv_a;        /* prescalador asincrono                 */
-    uint32_t prediv_s;        /* prescalador sincrono                  */
+    uint32_t src_wanted;
+    uint32_t prediv_a; 
+    uint32_t prediv_s;
 
-    /* --- 1. Seleccion de la fuente de reloj del RTC ---------------------- */
-    /* Si el cristal LSE arranco se usa el, que es lo que exige el enunciado.
-       Si no arranco (cristal X2 ausente en la placa) se recurre al LSI para
-       que el resto del sistema siga siendo utilizable, advirtiendolo por la
-       consola. El LSI es un oscilador RC interno con una deriva de hasta
-       +-50 % y, sobre todo, SE DETIENE al perder VDD: con el, la hora no
-       sobrevive al corte de alimentacion. */
     if (system_clock_lse_ok()) {
         src_wanted = RCC_RTCCLKSOURCE_LSE;
         prediv_a   = 127U;   /* 32768 / 128 = 256 Hz */
@@ -768,10 +740,6 @@ void rtc_init(void)
         uart_send_line("       Revisar el cristal X2 y los puentes SB48/SB49.");
     }
 
-    /* Cambiar RTCSEL obliga a un reset del dominio de respaldo, lo que
-       borraria la hora. Por eso solo se configura si la fuente actual no es
-       ya la deseada, es decir, unicamente en el primer arranque tras montar
-       la pila o tras un borrado completo. */
     if (__HAL_RCC_GET_RTC_SOURCE() != src_wanted) {
         pclk.PeriphClockSelection = RCC_PERIPHCLK_RTC;
         pclk.RTCClockSelection    = src_wanted;
@@ -780,42 +748,35 @@ void rtc_init(void)
         }
     }
 
-    __HAL_RCC_RTC_ENABLE();   /* habilita el reloj del bloque RTC */
+    __HAL_RCC_RTC_ENABLE();
 
     /* --- 2. Parametros del contador ------------------------------------- */
     hrtc.Instance            = RTC;
-    hrtc.Init.HourFormat     = RTC_HOURFORMAT_24;  /* alternativa: _12 con AM/PM */
+    hrtc.Init.HourFormat     = RTC_HOURFORMAT_24;
     hrtc.Init.AsynchPrediv   = prediv_a;           /* calculado mas arriba  */
     hrtc.Init.SynchPrediv    = prediv_s;           /* segun la fuente activa */
     hrtc.Init.OutPut         = RTC_OUTPUT_DISABLE; /* sin salida por PC13   */
     hrtc.Init.OutPutPolarity = RTC_OUTPUT_POLARITY_HIGH;
-    /* PUSHPULL y no OPENDRAIN: la salida de calibracion por PC13 (comando 'o')
-       debe poder llevar el pin a nivel alto por si sola. En drenador abierto
-       solo tiraria hacia masa y haria falta una resistencia externa de pull-up
-       para que el analizador logico viera algo. */
     hrtc.Init.OutPutType     = RTC_OUTPUT_TYPE_PUSHPULL;
 
     if (HAL_RTC_Init(&hrtc) != HAL_OK) {
         Error_Handler();
     }
 
-    /* --- 3. Carga de fecha y hora solo en el primer arranque -------------- */
     if (HAL_RTCEx_BKUPRead(&hrtc, RTC_BKP_DR0) != RTC_BACKUP_SIGNATURE) {
 
         time.Hours   = build_field(0);   /* posiciones 0-1 de __TIME__ */
         time.Minutes = build_field(3);   /* posiciones 3-4             */
         time.Seconds = build_field(6);   /* posiciones 6-7             */
-        time.TimeFormat     = RTC_HOURFORMAT12_AM;  /* ignorado en modo 24 h */
+        time.TimeFormat     = RTC_HOURFORMAT12_AM;
         time.DayLightSaving = RTC_DAYLIGHTSAVING_NONE;
         time.StoreOperation = RTC_STOREOPERATION_RESET;
 
         if (HAL_RTC_SetTime(&hrtc, &time, RTC_FORMAT_BIN) != HAL_OK) {
             Error_Handler();
         }
-        /* RTC_FORMAT_BIN acepta valores decimales normales; la alternativa
-           RTC_FORMAT_BCD exigiria codificar cada digito en un nibble. */
 
-        date.WeekDay = RTC_WEEKDAY_MONDAY;  /* no se muestra en el LCD */
+        date.WeekDay = RTC_WEEKDAY_MONDAY;
         date.Month   = build_month();
         date.Date    = build_day();
         date.Year    = build_year();
@@ -824,21 +785,15 @@ void rtc_init(void)
             Error_Handler();
         }
 
-        /* Deja constancia de que el RTC ya esta puesto en hora */
         HAL_RTCEx_BKUPWrite(&hrtc, RTC_BKP_DR0, RTC_BACKUP_SIGNATURE);
     }
 
-    /* --- 4. Despertador periodico de 1 s --------------------------------- */
-    /* Se desactiva primero por si quedo activo de una ejecucion anterior:
-       el dominio de respaldo no se reinicia con el reset del nucleo. */
+
     HAL_RTCEx_DeactivateWakeUpTimer(&hrtc);
 
     HAL_NVIC_SetPriority(RTC_WKUP_IRQn, 9, 0);
     HAL_NVIC_EnableIRQ(RTC_WKUP_IRQn);
 
-    /* Contador 0 con reloj ck_spre (1 Hz) produce un evento cada segundo.
-       Alternativa: RTC_WAKEUPCLOCK_RTCCLK_DIV16, que permite periodos por
-       debajo del segundo a costa de un contador mas complejo. */
     if (HAL_RTCEx_SetWakeUpTimer_IT(&hrtc, 0U,
                                     RTC_WAKEUPCLOCK_CK_SPRE_16BITS) != HAL_OK) {
         Error_Handler();
@@ -846,44 +801,8 @@ void rtc_init(void)
 }
 
 /*
- * rtc_set_time
- * Pone el reloj en hora sin tocar la fecha ni los prescaladores. Se invoca
- * desde el bucle principal al tratar EV_CMD_SET_TIME, nunca desde una ISR:
- * HAL_RTC_SetTime desprotege el dominio de respaldo y espera a la
- * sincronizacion de los registros sombra, lo que consume varios ciclos del
- * reloj de 1 Hz.
- *
- * Los valores llegan ya validados por time_arg_parse().
- */
-void rtc_set_time(uint8_t hh, uint8_t mm, uint8_t ss)
-{
-    RTC_TimeTypeDef time = {0};
-
-    time.Hours          = hh;
-    time.Minutes        = mm;
-    time.Seconds        = ss;
-    time.TimeFormat     = RTC_HOURFORMAT12_AM;   /* ignorado en modo 24 h */
-    time.DayLightSaving = RTC_DAYLIGHTSAVING_NONE;
-    time.StoreOperation = RTC_STOREOPERATION_RESET;
-
-    if (HAL_RTC_SetTime(&hrtc, &time, RTC_FORMAT_BIN) != HAL_OK) {
-        Error_Handler();
-    }
-
-    /* La firma se reescribe por si el RTC se puso en hora antes de que
-       existiera: garantiza que el proximo arranque respete este ajuste en
-       lugar de recargar la hora de compilacion. */
-    HAL_RTCEx_BKUPWrite(&hrtc, RTC_BKP_DR0, RTC_BACKUP_SIGNATURE);
-}
-
-/*
- * rtc_clk_source
- * Devuelve los dos bits RTCSEL de RCC_BDCR, que son la VERDAD del hardware
- * sobre que reloj alimenta al RTC:
- *     00 = ninguno   01 = LSE   10 = LSI   11 = HSE dividido por RTCPRE
- *
- * Se lee el registro en lugar de deducirlo de una bandera de software: que el
- * LSE haya arrancado no implica que el multiplexor lo haya seleccionado.
+ * rtc_clk_source:
+ * Se utiliza en el diagnostico. Verifica en qué oscilador corre el reloj.
  */
 uint8_t rtc_clk_source(void)
 {
@@ -902,21 +821,9 @@ const char *rtc_clk_source_label(void)
 
 /*
  * rtc_calib_output_set
- * Activa o desactiva la salida de calibracion del RTC por PC13 (RTC_AF1), a
- * 512 Hz.
- *
- * Para que sirve: es la unica senal del sistema que sale del PROPIO bloque
- * RTC, obtenida dividiendo su reloj de entrada. Medirla demuestra con que
- * reloj cuenta el RTC, cosa que MCO1 no puede demostrar: MCO1 saca senales
- * del arbol del RCC, no del RTC.
- *
- * 512 Hz = 32768 / 64, asi que con LSE la medida sale exacta con precision de
- * cristal. Si el RTC estuviera con LSI, el mismo divisor daria un valor
- * desviado un porcentaje apreciable y sensible a la temperatura.
- *
- * PRECAUCION: PC13 es el pulsador azul de usuario de la placa Nucleo. Con la
- * salida activa y en modo push-pull, pulsarlo cortocircuita la salida a masa.
+ * Activa o desactiva la salida de calibracion del RTC por PC13 a 512 Hz.
  */
+
 void rtc_calib_output_set(uint8_t on)
 {
     if (on) {
@@ -934,10 +841,7 @@ uint8_t rtc_calib_output_get(void)
 }
 
 /*
- * rtc_get_time
- * Lee hora y fecha. HAL_RTC_GetTime bloquea los registros sombra hasta que se
- * lee la fecha, de modo que ambas llamadas deben hacerse siempre en pareja y
- * en este orden; de lo contrario el contador deja de actualizar la lectura.
+ * rtc_get_time: Lee hora y fecha.
  */
 void rtc_get_time(RTC_TimeTypeDef *t, RTC_DateTypeDef *d)
 {
@@ -947,7 +851,7 @@ void rtc_get_time(RTC_TimeTypeDef *t, RTC_DateTypeDef *d)
 
 /*
  * rtc_format_line
- * Compone la cadena "HH:MM:SS DD-MM" en el buffer indicado.
+ * Compone la cadena "HH:MM:SS DD-MM-YY" en el buffer indicado.
  */
 void rtc_format_line(char *dst, uint8_t len)
 {
@@ -956,16 +860,14 @@ void rtc_format_line(char *dst, uint8_t len)
 
     rtc_get_time(&t, &d);
 
-    snprintf(dst, len, "%02u:%02u:%02u %02u-%02u",
+    snprintf(dst, len, "%02u:%02u:%02u %02u-%02u-20%02u",
              (unsigned)t.Hours, (unsigned)t.Minutes, (unsigned)t.Seconds,
-             (unsigned)d.Date,  (unsigned)d.Month);
+             (unsigned)d.Date,  (unsigned)d.Month,   (unsigned)d.Year);
 }
 
 /*
  * HAL_RTCEx_WakeUpTimerEventCallback
  * Invocada cada segundo desde HAL_RTCEx_WakeUpTimerIRQHandler.
- * Solo levanta una bandera: el refresco del LCD usa I2C y no puede ejecutarse
- * en contexto de interrupcion.
  */
 void HAL_RTCEx_WakeUpTimerEventCallback(RTC_HandleTypeDef *h)
 {
@@ -974,7 +876,7 @@ void HAL_RTCEx_WakeUpTimerEventCallback(RTC_HandleTypeDef *h)
 }
 
 /* ==========================================================================
- * 10. MODULO i2c_lcd
+ * i2c_lcd
  *     LCD HD44780 gobernado por un expansor PCF8574 sobre el bus I2C1.
  *
  *     Conexionado por defecto: SCL -> PB8, SDA -> PB9.
@@ -1010,10 +912,8 @@ static const uint8_t s_row_offset[LCD_ROWS] = { 0x00U, 0x40U, 0x14U, 0x54U };
 
 /* ---------------------------------------------------------------------------
  * Retardo de microsegundos basado en el contador de ciclos del nucleo (DWT).
- * HAL_Delay solo ofrece resolucion de milisegundo, que aqui es tres ordenes de
- * magnitud mas de lo necesario y hace el refresco inaceptablemente lento.
- * El DWT existe en todos los Cortex-M3/M4/M7 y funciona sin depurador
- * conectado, siempre que se habilite TRCENA.
+ * HAL_Delay solo ofrece resolucion de milisegundo, que 
+ * hace el refresco muy lento.
  * ------------------------------------------------------------------------- */
 static void dwt_init(void)
 {
@@ -1293,8 +1193,8 @@ uint32_t lcd_error_count(void) { return s_errors;  }
 
 void timer_init(void)
 {
-    TIM_ClockConfigTypeDef  src = {0};  /* fuente de reloj del contador   */
-    TIM_MasterConfigTypeDef mst = {0};  /* configuracion maestro/esclavo  */
+    TIM_ClockConfigTypeDef  src = {0};
+    TIM_MasterConfigTypeDef mst = {0};
 
     /* ================= TIM3: parpadeo del LED cada 250 ms ============== */
     __HAL_RCC_TIM3_CLK_ENABLE();         /* reloj del periferico TIM3      */
@@ -1344,7 +1244,6 @@ void timer_init(void)
     }
 
     /* ================= Interrupciones y arranque ======================= */
-    /* Prioridad 7: por debajo de la UART (5) y del ADC (6) */
     HAL_NVIC_SetPriority(TIM3_IRQn, 7, 0);
     HAL_NVIC_EnableIRQ(TIM3_IRQn);
     HAL_NVIC_SetPriority(TIM4_IRQn, 7, 0);
@@ -1359,7 +1258,6 @@ void timer_init(void)
 void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
 {
     if (htim->Instance == TIM3) {
-        /* Cada 250 ms: conmuta el LED de PH1 */
         gpio_led_toggle();
     }
     else if (htim->Instance == TIM4) {
@@ -1423,6 +1321,7 @@ static const char TXT_BANNER[]  = "DANIEL VARGAS - PARCIAL TALLER V 2026-1 - UNA
 static const char TXT_MODE_X[]  = "MODO X";
 static const char TXT_MODE_Y[]  = "MODO Y";
 static const char TXT_NO_MODE[] = "ACTIVAR MODO X O Y";
+
 
 #define MSG_DURATION_TICKS  30U   /* 30 * 100 ms = 3 s */
 
